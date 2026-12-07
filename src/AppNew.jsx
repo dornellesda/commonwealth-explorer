@@ -1,6 +1,6 @@
 import AppContext from './context/AppContext';
 import UniversalDock from './components/Dock/UniversalDock';
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import L from "leaflet";
 import { GeoJSON, MapContainer, useMap } from "react-leaflet";
 import MapLibreMap from './components/MapLibreMap';
@@ -12,6 +12,12 @@ import { useWalletPass } from './hooks/useWalletPass';
 import { LEVEL_NAMES, BADGE_ICONS } from './components/certificate/badges';
 import { buildCertificateUrl } from './components/certificate/payload';
 import countries from "./data/countries.json";
+import {
+  LANDING_LANGUAGES,
+  getLandingCopy,
+  persistLandingLanguage,
+  resolveLandingLanguage,
+} from "./i18n/landingTranslations";
 import countryResearchLinks from "./data/countryResearchLinks.json";
 import commonwealthMetadata from "./data/commonwealthMetadata.json";
 import countryDataBundle from "./data/country_data.json";
@@ -561,6 +567,10 @@ const DOCK_SOFT_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
 const DOCK_GENTLE_EASE = "cubic-bezier(0.2, 0.85, 0.24, 1)";
 const EXHIBIT_TRANSITION_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
 const EXHIBIT_TRANSITION_MS = 420;
+
+const LANDING_COUNTRY_CODE_BY_NAME = new Map(
+  countries.map(({ name, countryCode }) => [name.toLowerCase(), countryCode]),
+);
 
 const ATTRACT_JOURNEY_SEQUENCE = [
   // Geographic storytelling path across the Commonwealth.
@@ -2318,6 +2328,7 @@ export default function App() {
   const { createPass, updateAllPasses, hasPass, getSerial, isLoading: isWalletLoading, error: walletError } = useWalletPass();
 
   const [selectedCountry, setSelectedCountry] = useState(null);
+  const [landingLanguage, setLandingLanguage] = useState(resolveLandingLanguage);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isMenuClosing, setIsMenuClosing] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
@@ -2450,9 +2461,102 @@ export default function App() {
       window.removeEventListener('orientationchange', checkOrientation);
     };
   }, []);
+
+  useEffect(() => {
+    persistLandingLanguage(landingLanguage);
+    if (typeof document !== "undefined") {
+      document.documentElement.lang = landingLanguage;
+    }
+  }, [landingLanguage]);
+
+  useLayoutEffect(() => {
+    const element = landingColumnRef.current;
+    if (!element) return undefined;
+
+    const measure = () => {
+      const boxes = [...element.children]
+        .filter((child) => child.offsetHeight > 0)
+        .map((child) => ({
+          top: child.offsetTop,
+          bottom: child.offsetTop + child.offsetHeight,
+        }));
+      if (!boxes.length) return;
+      const contentHeight =
+        Math.max(...boxes.map((box) => box.bottom)) -
+        Math.min(...boxes.map((box) => box.top));
+      const available = element.clientHeight;
+      const nextScale =
+        contentHeight > available - 8 && contentHeight > 0
+          ? Math.max(0.75, (available - 16) / contentHeight)
+          : 1;
+      setLandingContentScale((current) =>
+        Math.abs(current - nextScale) > 0.001 ? nextScale : current,
+      );
+    };
+
+    measure();
+    let cancelled = false;
+    const safeMeasure = () => {
+      if (!cancelled) measure();
+    };
+    window.addEventListener("resize", safeMeasure);
+    if (typeof document !== "undefined" && document.fonts?.ready) {
+      document.fonts.ready.then(safeMeasure).catch(() => {});
+    }
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener("resize", safeMeasure);
+    };
+  }, [landingLanguage, isPortrait]);
+
+  const landingCopy = getLandingCopy(landingLanguage);
+  const isLongLandingCta = isPortrait && landingCopy.startExploring.length > 18;
+
+  const landingRegionNames = useMemo(() => {
+    try {
+      return new Intl.DisplayNames([landingLanguage], { type: "region" });
+    } catch {
+      return null;
+    }
+  }, [landingLanguage]);
+
+  const localizeLandingCountry = (name) => {
+    if (!name) return "";
+    const code = LANDING_COUNTRY_CODE_BY_NAME.get(name.toLowerCase());
+    if (!code || !landingRegionNames) return name;
+    try {
+      return landingRegionNames.of(code.toUpperCase()) || name;
+    } catch {
+      return name;
+    }
+  };
+
+  const handleLandingLanguageChange = (code) => {
+    setLandingLanguage(code);
+    if (typeof window === "undefined") return;
+    try {
+      const url = new URL(window.location.href);
+      let changed = false;
+      for (const key of ["lang", "language"]) {
+        if (url.searchParams.has(key)) {
+          url.searchParams.set(key, code);
+          changed = true;
+        }
+      }
+      if (changed) {
+        window.history.replaceState(window.history.state, "", url);
+      }
+    } catch {
+      // Ignore URL/history failures.
+    }
+  };
+
   const [isVoyagerExpanded, setIsVoyagerExpanded] = useState(false);
   const [voyagerBadgeAnimToken, setVoyagerBadgeAnimToken] = useState(0);
   const [voyagerAuraToken, setVoyagerAuraToken] = useState(0);
+  const [landingContentScale, setLandingContentScale] = useState(1);
+  const landingColumnRef = useRef(null);
   const mapRef = useRef(null);
   const mapAtmosphereRef = useRef(null);
   const mapDriftStateRef = useRef({ x: 0, y: 0, scale: 1 });
@@ -5037,6 +5141,100 @@ export default function App() {
             }}
           />
 
+          {/* Language selector for FamilySearch-supported Europe North / Europe Central languages */}
+          <div
+            className="landing-language-switcher"
+            aria-hidden={!isAttractMode}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => event.stopPropagation()}
+            style={{
+              position: "absolute",
+              top: isPortrait ? "1rem" : "1.5rem",
+              right: isPortrait ? "1rem" : "1.5rem",
+              zIndex: 30,
+              display: "flex",
+              alignItems: "center",
+              gap: "8px",
+              padding: "8px 12px",
+              borderRadius: "999px",
+              background: "rgba(8, 11, 20, 0.38)",
+              border: "1px solid rgba(255, 255, 255, 0.22)",
+              backdropFilter: "blur(20px) saturate(180%)",
+              WebkitBackdropFilter: "blur(20px) saturate(180%)",
+              boxShadow: "0 8px 24px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.18)",
+              color: "rgba(255, 255, 255, 0.95)",
+              opacity: isAttractMode ? 1 : 0,
+              transform: isAttractMode ? "translateY(0)" : "translateY(-8px)",
+              transition: isAttractMode
+                ? "opacity 900ms cubic-bezier(0.22, 1, 0.36, 1) 400ms, transform 900ms cubic-bezier(0.22, 1, 0.36, 1) 400ms"
+                : "opacity 300ms cubic-bezier(0.25, 1, 0.5, 1), transform 300ms cubic-bezier(0.25, 1, 0.5, 1)",
+              pointerEvents: isAttractMode ? "auto" : "none",
+            }}
+          >
+            <svg
+              aria-hidden="true"
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <circle cx="12" cy="12" r="9" />
+              <path d="M3 12h18" />
+              <path d="M12 3a14 14 0 0 1 0 18" />
+              <path d="M12 3a14 14 0 0 0 0 18" />
+            </svg>
+            <select
+              aria-label={landingCopy.language}
+              value={landingLanguage}
+              tabIndex={isAttractMode ? 0 : -1}
+              onChange={(event) => handleLandingLanguageChange(event.target.value)}
+              style={{
+                appearance: "none",
+                WebkitAppearance: "none",
+                background: "transparent",
+                border: "none",
+                padding: "0 18px 0 0",
+                margin: 0,
+                color: "rgba(255, 255, 255, 0.95)",
+                fontFamily: "var(--sans)",
+                fontSize: isPortrait ? "0.82rem" : "0.88rem",
+                fontWeight: 600,
+                letterSpacing: "0.01em",
+                cursor: "pointer",
+                outline: "none",
+                colorScheme: "dark",
+              }}
+            >
+              {LANDING_LANGUAGES.map((language) => (
+                <option
+                  key={language.code}
+                  value={language.code}
+                  style={{ background: "#ffffff", color: "#0f172a" }}
+                >
+                  {language.native}
+                </option>
+              ))}
+            </select>
+            <svg
+              aria-hidden="true"
+              width="10"
+              height="10"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              style={{ marginLeft: "-14px", pointerEvents: "none" }}
+            >
+              <path d="M6 9l6 6 6-6" />
+            </svg>
+          </div>
+
           {/* Glowing Slow-Spinning Orbit Backdrop */}
           <div
             style={{
@@ -5086,6 +5284,7 @@ export default function App() {
           {/* Editorial Content Column */}
           <div
             className="attract-editorial-column"
+            ref={landingColumnRef}
             style={{
               position: "relative",
               zIndex: 10,
@@ -5102,6 +5301,7 @@ export default function App() {
               paddingRight: "2rem",
               boxSizing: "border-box",
               pointerEvents: "none",
+              scale: landingContentScale,
             }}
           >
             {/* Refined Brand Logo */}
@@ -5142,12 +5342,14 @@ export default function App() {
                 ref={attractEyebrowRef}
                 style={{
                   fontFamily: "var(--heading)",
-                  fontSize: isPortrait ? "clamp(2.8rem, 4.2vh + 2.5vw, 5.6rem)" : "clamp(2.2rem, 3.8vh + 1.8vw, 4.2rem)",
+                  fontSize: isPortrait ? "clamp(1.8rem, 4.2vh + 2.5vw, 5.6rem)" : "clamp(2.2rem, 3.8vh + 1.8vw, 4.2rem)",
                   fontWeight: 600,
                   color: "rgba(255, 255, 255, 0.98)",
                   lineHeight: 1.08,
                   letterSpacing: "-0.02em",
                   textShadow: "0 4px 24px rgba(0, 0, 0, 0.5)",
+                  maxWidth: "100%",
+                  overflowWrap: "anywhere",
                   opacity: isAttractMode ? 1 : 0,
                   transform: isAttractMode ? undefined : "translateY(16px)",
                   transition: isAttractMode
@@ -5155,18 +5357,20 @@ export default function App() {
                     : "opacity 400ms cubic-bezier(0.25, 1, 0.5, 1), transform 400ms cubic-bezier(0.25, 1, 0.5, 1)",
                 }}
               >
-                One Commonwealth.
+                {landingCopy.headlineOne}
               </span>
               <span
                 ref={attractTitleRef}
                 style={{
                   fontFamily: "var(--heading)",
-                  fontSize: isPortrait ? "clamp(2.8rem, 4.2vh + 2.5vw, 5.6rem)" : "clamp(2.2rem, 3.8vh + 1.8vw, 4.2rem)",
+                  fontSize: isPortrait ? "clamp(1.8rem, 4.2vh + 2.5vw, 5.6rem)" : "clamp(2.2rem, 3.8vh + 1.8vw, 4.2rem)",
                   fontWeight: 500,
                   color: "rgba(255, 255, 255, 0.78)",
                   lineHeight: 1.08,
                   letterSpacing: "-0.02em",
                   textShadow: "0 4px 24px rgba(0, 0, 0, 0.4)",
+                  maxWidth: "100%",
+                  overflowWrap: "anywhere",
                   opacity: isAttractMode ? 1 : 0,
                   transform: isAttractMode ? undefined : "translateY(16px)",
                   transition: isAttractMode
@@ -5174,7 +5378,7 @@ export default function App() {
                     : "opacity 400ms cubic-bezier(0.25, 1, 0.5, 1), transform 400ms cubic-bezier(0.25, 1, 0.5, 1)",
                 }}
               >
-                Millions of Stories.
+                {landingCopy.headlineTwo}
               </span>
             </h1>
 
@@ -5198,7 +5402,7 @@ export default function App() {
                 pointerEvents: isAttractMode ? "auto" : "none",
               }}
             >
-              Explore 56 nations and discover the people, connections and records that unite them.
+              {landingCopy.description}
             </p>
 
             {/* Premium Glass-Pill CTA */}
@@ -5222,7 +5426,11 @@ export default function App() {
                   display: "inline-flex",
                   alignItems: "center",
                   gap: "14px",
-                  padding: isPortrait ? "clamp(1rem, 1.6vh, 1.35rem) clamp(2.5rem, 4vw, 3.8rem)" : "1rem 2.2rem",
+                  padding: isPortrait
+                    ? (isLongLandingCta
+                      ? "clamp(0.9rem, 1.5vh, 1.2rem) clamp(0.75rem, 3vw, 2rem)"
+                      : "clamp(1rem, 1.6vh, 1.35rem) clamp(2.5rem, 4vw, 3.8rem)")
+                    : "1rem 2.2rem",
                   borderRadius: "100px",
                   border: "none",
                   background: "linear-gradient(180deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.04) 100%)",
@@ -5230,12 +5438,15 @@ export default function App() {
                   WebkitBackdropFilter: "blur(28px) saturate(200%)",
                   color: "rgba(255, 255, 255, 0.98)",
                   fontFamily: "var(--sans)",
-                  fontSize: isPortrait ? "clamp(1.2rem, 1.8vh, 1.48rem)" : "1.15rem",
+                  fontSize: isPortrait
+                    ? (isLongLandingCta ? "clamp(0.9rem, 2.7vw, 1.25rem)" : "clamp(1.2rem, 1.8vh, 1.48rem)")
+                    : "1.15rem",
                   fontWeight: 600,
                   letterSpacing: "0.04em",
                   cursor: "pointer",
                   boxShadow: "0 16px 40px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255,255,255,0.25)",
                   whiteSpace: "nowrap",
+                  maxWidth: "100%",
                   transition: "all 400ms cubic-bezier(0.22, 1, 0.36, 1)",
                   position: "relative",
                 }}
@@ -5257,7 +5468,7 @@ export default function App() {
                     zIndex: 2,
                   }}
                 />
-                <span style={{ position: "relative", zIndex: 2 }}>Start Exploring</span>
+                <span style={{ position: "relative", zIndex: 2 }}>{landingCopy.startExploring}</span>
                 <span style={{ fontSize: "1.3rem", lineHeight: 1, marginLeft: "4px", transition: "transform 300ms ease", position: "relative", zIndex: 2 }} className="cta-arrow">→</span>
               </button>
             </div>
@@ -5266,12 +5477,16 @@ export default function App() {
             <div
               style={{
                 display: "flex",
+                flexWrap: isPortrait ? "wrap" : "nowrap",
                 alignItems: "center",
                 justifyContent: "center",
-                gap: isPortrait ? "clamp(1.8rem, 3.5vw, 3.2rem)" : "2.2rem",
+                columnGap: isPortrait ? "clamp(1.1rem, 3vw, 2.4rem)" : "2.2rem",
+                rowGap: isPortrait ? "0.6rem" : undefined,
                 marginTop: isPortrait ? "clamp(1.8rem, 3vh, 3.2rem)" : "2.2rem",
-                marginBottom: "1rem",
-                padding: isPortrait ? "clamp(10px, 1.5vh, 16px) clamp(20px, 3vw, 36px)" : undefined,
+                marginBottom: isPortrait ? 0 : "1rem",
+                padding: isPortrait ? "clamp(10px, 1.5vh, 16px) clamp(14px, 4vw, 28px)" : undefined,
+                maxWidth: isPortrait ? "calc(100vw - 1.5rem)" : undefined,
+                boxSizing: "border-box",
                 borderRadius: isPortrait ? "999px" : undefined,
                 background: isPortrait ? "rgba(255, 255, 255, 0.08)" : undefined,
                 backdropFilter: isPortrait ? "blur(20px) saturate(180%)" : undefined,
@@ -5286,19 +5501,19 @@ export default function App() {
                 pointerEvents: isAttractMode ? "auto" : "none",
               }}
             >
-              <div>
-                <div style={{ fontSize: isPortrait ? "clamp(1.8rem, 2.8vh, 2.5rem)" : "1.8rem", fontWeight: 800, color: "rgba(255,255,255,0.96)", fontFamily: "var(--sans)" }}>56</div>
-                <div style={{ textTransform: "uppercase", fontSize: isPortrait ? "0.85rem" : "0.8rem", color: "rgba(255,255,255,0.55)", letterSpacing: "0.18em", marginTop: "2px" }}>Nations</div>
+              <div style={{ maxWidth: "100%", textAlign: isPortrait ? "center" : undefined }}>
+                <div style={{ fontSize: isPortrait ? "clamp(1.8rem, 2.8vh, 2.5rem)" : "1.8rem", fontWeight: 800, color: "rgba(255,255,255,0.96)", fontFamily: "var(--sans)", overflowWrap: "anywhere" }}>56</div>
+                <div style={{ textTransform: "uppercase", fontSize: isPortrait ? "0.85rem" : "0.8rem", color: "rgba(255,255,255,0.55)", letterSpacing: "0.18em", marginTop: "2px", overflowWrap: "anywhere" }}>{landingCopy.nations}</div>
               </div>
-              <div style={{ width: "1px", height: isPortrait ? "2.8rem" : "2.5rem", background: "rgba(255,255,255,0.18)", alignSelf: "center" }} />
-              <div>
-                <div style={{ fontSize: isPortrait ? "clamp(1.8rem, 2.8vh, 2.5rem)" : "1.8rem", fontWeight: 800, color: "rgba(255,255,255,0.96)", fontFamily: "var(--sans)" }}>2.7B</div>
-                <div style={{ textTransform: "uppercase", fontSize: isPortrait ? "0.85rem" : "0.8rem", color: "rgba(255,255,255,0.55)", letterSpacing: "0.18em", marginTop: "2px" }}>People</div>
+              {!isPortrait && <div style={{ width: "1px", height: "2.5rem", background: "rgba(255,255,255,0.18)", alignSelf: "center" }} />}
+              <div style={{ maxWidth: "100%", textAlign: isPortrait ? "center" : undefined }}>
+                <div style={{ fontSize: isPortrait ? "clamp(1.8rem, 2.8vh, 2.5rem)" : "1.8rem", fontWeight: 800, color: "rgba(255,255,255,0.96)", fontFamily: "var(--sans)", overflowWrap: "anywhere" }}>{landingCopy.peopleStat}</div>
+                <div style={{ textTransform: "uppercase", fontSize: isPortrait ? "0.85rem" : "0.8rem", color: "rgba(255,255,255,0.55)", letterSpacing: "0.18em", marginTop: "2px", overflowWrap: "anywhere" }}>{landingCopy.people}</div>
               </div>
-              <div style={{ width: "1px", height: isPortrait ? "2.8rem" : "2.5rem", background: "rgba(255,255,255,0.18)", alignSelf: "center" }} />
-              <div>
-                <div style={{ fontSize: isPortrait ? "clamp(1.8rem, 2.8vh, 2.5rem)" : "1.8rem", fontWeight: 800, color: "rgba(255,255,255,0.96)", fontFamily: "var(--sans)" }}>Countless</div>
-                <div style={{ textTransform: "uppercase", fontSize: isPortrait ? "0.85rem" : "0.8rem", color: "rgba(255,255,255,0.55)", letterSpacing: "0.18em", marginTop: "2px" }}>Stories</div>
+              {!isPortrait && <div style={{ width: "1px", height: "2.5rem", background: "rgba(255,255,255,0.18)", alignSelf: "center" }} />}
+              <div style={{ maxWidth: "100%", textAlign: isPortrait ? "center" : undefined }}>
+                <div style={{ fontSize: isPortrait ? "clamp(1.8rem, 2.8vh, 2.5rem)" : "1.8rem", fontWeight: 800, color: "rgba(255,255,255,0.96)", fontFamily: "var(--sans)", overflowWrap: "anywhere" }}>{landingCopy.countless}</div>
+                <div style={{ textTransform: "uppercase", fontSize: isPortrait ? "0.85rem" : "0.8rem", color: "rgba(255,255,255,0.55)", letterSpacing: "0.18em", marginTop: "2px", overflowWrap: "anywhere" }}>{landingCopy.stories}</div>
               </div>
             </div>
           </div>
@@ -5329,7 +5544,7 @@ export default function App() {
               color: "rgba(255, 255, 255, 0.4)",
               fontWeight: 600,
             }}>
-              Family Journeys
+              {landingCopy.familyJourneys}
             </span>
             <div style={{
               display: "flex",
@@ -5345,9 +5560,9 @@ export default function App() {
               backdropFilter: "blur(36px) saturate(200%)",
               WebkitBackdropFilter: "blur(36px) saturate(200%)",
             }}>
-              <span>{attractActiveJourney?.from}</span>
+              <span>{localizeLandingCountry(attractActiveJourney?.from)}</span>
               <span style={{ color: "#87b940", fontWeight: "bold", fontSize: "1.1rem" }}>→</span>
-              <span>{attractActiveJourney?.to}</span>
+              <span>{localizeLandingCountry(attractActiveJourney?.to)}</span>
             </div>
           </div>
         </div>
@@ -5361,7 +5576,7 @@ export default function App() {
           const baseExploreTransform = isExploreButtonVisible
             ? "translateY(0) scale(1)"
             : hiddenExploreTransform;
-          const exploreButtonLabel = isAttractMode ? "Touch to Begin" : "Explore by Country";
+          const exploreButtonLabel = isAttractMode ? landingCopy.touchToBegin : landingCopy.exploreByCountry;
           const hideRecentre = selectedCountry || isMenuOpen || isDockExpanding || isButtonTransitioning || isMapNearCenter;
 
           const applyCtaTransform = (node) => {
@@ -5479,7 +5694,7 @@ export default function App() {
 
               {/* Explore Option */}
               <button
-                aria-label={isAttractMode ? undefined : "Explore by Country"}
+                aria-label={isAttractMode ? undefined : landingCopy.exploreByCountry}
                 onClick={(event) => {
                   event.stopPropagation();
                   handleExploreCommonwealthPress();
@@ -5512,7 +5727,7 @@ export default function App() {
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "center" }}>
                   {renderGlobeIcon(isAttractMode ? 22 : 24)}
                 </div>
-                {!isAttractMode && <span>Explore</span>}
+                {!isAttractMode && <span>{landingCopy.explore}</span>}
                 {isAttractMode && <span>{exploreButtonLabel}</span>}
               </button>
 

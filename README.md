@@ -19,6 +19,24 @@ Then open:
 - If not set, it defaults to `change-me` (for local development only).
 - Admin APIs (`/api/countries`, `/api/upload`) require a valid admin token.
 
+## Landing-page languages
+
+The attract/landing screen is localized through `src/i18n/landingTranslations.js`.
+It includes every language that FamilySearch currently supports and that is
+spoken in the Church's Europe North and Europe Central areas:
+
+`en`, `pt`, `da`, `et`, `fi`, `lv`, `lt`, `no`, `sv`, `ru`, `uk`, `ro`, `sq`,
+`hy`, `de`, `bg`, `hr`, `el`, `cs`, `fr`, `ka`, `hu`, `it`, `mk`, `nl`, `pl`,
+`sr`, `sk`, `sl`, `es`, `tr`.
+
+The page detects the browser language, remembers the visitor's choice in
+`localStorage`, and also accepts a `?lang=` query parameter (or the equivalent
+`?language=`, for example `/?lang=de`). A language selector is available in the
+top-right corner of the attract screen. The list shows each language in its own
+script, so visitors can find their language even if the page is currently in
+another one. To add or update copy, edit the matching entry in
+`landingTranslations` and keep the English entry as the fallback.
+
 # React + Vite
 
 This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
