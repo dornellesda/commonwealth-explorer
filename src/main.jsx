@@ -6,6 +6,7 @@ import AppNew from './AppNew.jsx'
 import AdminPanel from './AdminPanel.jsx'
 import CertificatePage from './components/certificate/CertificatePage.jsx'
 import { ErrorBoundary } from './ErrorBoundary.jsx'
+import PinGate from './PinGate.jsx'
 
 const isAdminRoute = window.location.pathname.startsWith('/admin')
 const isLeafletPreview = window.location.search.includes('leaflet=true')
@@ -22,7 +23,9 @@ const RootComponent = isAdminRoute
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     <ErrorBoundary>
-      <RootComponent />
+      <PinGate>
+        <RootComponent />
+      </PinGate>
     </ErrorBoundary>
   </StrictMode>,
 )

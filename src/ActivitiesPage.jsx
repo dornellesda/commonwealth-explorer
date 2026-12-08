@@ -1,5 +1,54 @@
 import React, { useEffect, useState } from 'react';
 import famousPersonalitiesData from './data/famousPersonalities.json';
+import {
+  LANDING_LANGUAGES,
+  normalizeLandingLanguage,
+  persistLandingLanguage,
+  resolveLandingLanguage,
+} from './i18n/landingTranslations';
+import {
+  africaLanguageFor,
+  formatCopy,
+  getActivitiesCopy,
+  localizeFamilySearchUrl,
+} from './i18n/activitiesTranslations';
+
+const getAppRoot = () => {
+  if (typeof window !== 'undefined' && window.location && window.location.pathname) {
+    const pathname = window.location.pathname;
+    const match = pathname.match(/^(.*\/activities)(?:\/.*)?$/);
+    if (match) {
+      const root = match[1].replace(/\/activities$/, '');
+      return root.endsWith('/') ? root : `${root}/`;
+    }
+  }
+  const base = import.meta.env.BASE_URL || '/';
+  if (base.startsWith('.')) return '/';
+  return base.endsWith('/') ? base : `${base}/`;
+};
+
+const assetUrl = (path) => `${getAppRoot()}${path.replace(/^\//, '')}`;
+
+function addCidTracking(url) {
+  if (!url || typeof url !== 'string') return url;
+  if (!url.includes('familysearch.org')) return url;
+
+  let formattedUrl = url;
+  if (formattedUrl.includes('?')) {
+    formattedUrl = formattedUrl.replace(/([^/])\?/, '$1/?');
+    if (!formattedUrl.includes('CID=')) {
+      formattedUrl += '&CID=RE-00063181';
+    }
+  } else {
+    if (!formattedUrl.endsWith('/')) {
+      formattedUrl += '/';
+    }
+    if (!formattedUrl.includes('CID=')) {
+      formattedUrl += '?CID=RE-00063181';
+    }
+  }
+  return formattedUrl;
+}
 
 const FONT_HEADING = "'Museo Slab', 'Roboto Slab', Rockwell, serif";
 const FONT_SANS = "'Noto Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif";
@@ -115,7 +164,73 @@ const TYPING_SPEED_MS = 90;
 const DELETING_SPEED_MS = 45;
 const PAUSE_AFTER_TYPED_MS = 1800;
 
+// Turn a flag emoji (🇩🇪) into its ISO region code (DE).
+const regionFromFlag = (flag) => {
+  if (!flag) return null;
+  const chars = Array.from(flag);
+  if (chars.length !== 2) return null;
+  const code = chars
+    .map((ch) => ch.codePointAt(0) - 0x1f1e6 + 65)
+    .filter((cp) => cp >= 65 && cp <= 90)
+    .map((cp) => String.fromCharCode(cp))
+    .join('');
+  return code.length === 2 ? code : null;
+};
+
+const COUNTRY_NAME_ALIASES = new Set(['USA', 'Korea', 'DR Congo']);
+const englishRegionNames = (() => {
+  try { return new Intl.DisplayNames(['en'], { type: 'region' }); } catch { return null; }
+})();
+
+// Show a country name in the visitor's language when the English label is a
+// plain country name that matches its flag; leave mixed labels as they are.
+const localizeCountryName = (name, flag, regionNames) => {
+  if (!regionNames || !englishRegionNames || !name) return name;
+  const region = regionFromFlag(flag);
+  if (!region) return name;
+  try {
+    const english = englishRegionNames.of(region);
+    if (english !== name && !COUNTRY_NAME_ALIASES.has(name)) return name;
+    return regionNames.of(region) || name;
+  } catch {
+    return name;
+  }
+};
+
 export default function ActivitiesPage() {
+  // ── Language (shared with the landing page) ───────────────────────────────
+  const [language, setLanguage] = useState(resolveLandingLanguage);
+  const t = getActivitiesCopy(language);
+  const regionNames = React.useMemo(() => {
+    try { return new Intl.DisplayNames([language], { type: 'region' }); } catch { return null; }
+  }, [language]);
+  const countryLabel = (name, flag) => localizeCountryName(name, flag, regionNames);
+  const fsUrl = (url) => localizeFamilySearchUrl(url, language);
+
+  useEffect(() => {
+    persistLandingLanguage(language);
+    document.documentElement.lang = language;
+    document.title = `${t.heroTitleOne} ${t.heroTitleTwo} – FamilySearch`;
+  }, [language]);
+
+  const handleLanguageChange = (code) => {
+    const next = normalizeLandingLanguage(code) || 'en';
+    setLanguage(next);
+    try {
+      const url = new URL(window.location.href);
+      let changed = false;
+      for (const key of ['lang', 'language']) {
+        if (url.searchParams.has(key)) {
+          url.searchParams.set(key, next);
+          changed = true;
+        }
+      }
+      if (changed) window.history.replaceState(window.history.state, '', url);
+    } catch {
+      // Ignore URL/history failures.
+    }
+  };
+
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState("All");
   const [selectedCountryFilter, setSelectedCountryFilter] = useState("All");
   const [surnameQuery, setSurnameQuery] = useState("");
@@ -242,11 +357,11 @@ export default function ActivitiesPage() {
     if (!clean) return;
 
     // Directly opens FamilySearch Surname experience page: https://www.familysearch.org/en/surname/?surname=<clean>&CID=RE-00063181
-    const destUrl = `https://www.familysearch.org/en/surname/?surname=${encodeURIComponent(clean)}&CID=RE-00063181`;
+    const destUrl = `https://www.familysearch.org/${language}/surname/?surname=${encodeURIComponent(clean)}&CID=RE-00063181`;
 
     // Open Mobile QR Handoff modal & direct link to FamilySearch Surname experience
     setQrModalItem({
-      title: `${clean} Surname History & Map`,
+      title: formatCopy(t.surnameTitle, { surname: clean }),
       url: destUrl
     });
   };
@@ -320,8 +435,8 @@ export default function ActivitiesPage() {
         }}>
           {/* Hero Photography */}
           <img
-            src="/apple_tv_family_hero.png"
-            alt="British Family"
+            src={assetUrl("apple_tv_family_hero.png")}
+            alt={t.heroImageAlt}
             style={{
               width: "100%",
               height: "100%",
@@ -350,6 +465,61 @@ export default function ActivitiesPage() {
             />
           </div>
 
+          {/* Language selector (shares the landing page's saved choice) */}
+          <div style={{
+            position: "absolute",
+            top: isPortrait ? "1.4rem" : "2.2rem",
+            right: isPortrait ? "1.2rem" : "2.4rem",
+            zIndex: 12,
+            display: "flex",
+            alignItems: "center",
+            gap: "8px",
+            padding: "8px 12px",
+            borderRadius: "999px",
+            background: "rgba(8, 11, 20, 0.38)",
+            border: "1px solid rgba(255, 255, 255, 0.22)",
+            backdropFilter: "blur(20px) saturate(180%)",
+            WebkitBackdropFilter: "blur(20px) saturate(180%)",
+            boxShadow: "0 8px 24px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.18)",
+            color: "rgba(255, 255, 255, 0.95)"
+          }}>
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M3 12h18" />
+              <path d="M12 3a14 14 0 0 1 0 18" />
+              <path d="M12 3a14 14 0 0 0 0 18" />
+            </svg>
+            <select
+              aria-label={t.language}
+              value={language}
+              onChange={(e) => handleLanguageChange(e.target.value)}
+              style={{
+                appearance: "none",
+                WebkitAppearance: "none",
+                background: "transparent",
+                border: "none",
+                padding: "0 18px 0 0",
+                margin: 0,
+                color: "rgba(255, 255, 255, 0.95)",
+                fontFamily: FONT_SANS,
+                fontSize: isPortrait ? "0.82rem" : "0.88rem",
+                fontWeight: 600,
+                cursor: "pointer",
+                outline: "none",
+                colorScheme: "dark"
+              }}
+            >
+              {LANDING_LANGUAGES.map((lang) => (
+                <option key={lang.code} value={lang.code} style={{ background: "#ffffff", color: "#0f172a" }}>
+                  {lang.native}
+                </option>
+              ))}
+            </select>
+            <svg aria-hidden="true" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" style={{ marginLeft: "-22px", pointerEvents: "none" }}>
+              <path d="M6 9l6 6 6-6" />
+            </svg>
+          </div>
+
           {/* Title Text Fill */}
           <div style={{
             position: "absolute",
@@ -376,8 +546,8 @@ export default function ActivitiesPage() {
                 color: "transparent",
                 display: "inline"
               }}>
-                Discover <br />
-                Your Story.
+                {t.heroTitleOne} <br />
+                {t.heroTitleTwo}
               </span>
             </h1>
 
@@ -391,7 +561,7 @@ export default function ActivitiesPage() {
               letterSpacing: "0.01em",
               textShadow: "0 2px 10px rgba(0, 0, 0, 0.6)"
             }}>
-              Free interactive experiences for the whole family.
+              {t.heroSubtitle}
             </p>
           </div>
         </section>
@@ -409,7 +579,7 @@ export default function ActivitiesPage() {
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", flexWrap: "wrap", gap: "1.2rem", marginBottom: "2rem" }}>
             <div>
               <h2 style={{ fontFamily: FONT_HEADING, fontSize: "2.1rem", fontWeight: 500, color: "#ffffff", margin: 0, textShadow: "0 2px 10px rgba(0, 0, 0, 0.15)" }}>
-                Are You Related to Famous Icons & Relatives?
+                {t.famousHeading}
               </h2>
             </div>
 
@@ -434,13 +604,13 @@ export default function ActivitiesPage() {
                   flexShrink: 0
                 }}
               >
-                <option value="All">🌐 All Countries ({FAMOUS_PERSONALITIES.length})</option>
+                <option value="All">🌐 {t.allCountries} ({FAMOUS_PERSONALITIES.length})</option>
                 {availableCountries.map((country) => {
                   const flag = FAMOUS_PERSONALITIES.find(p => p.country === country)?.flag || "🌍";
                   const count = FAMOUS_PERSONALITIES.filter(p => p.country === country).length;
                   return (
                     <option key={country} value={country}>
-                      {flag} {country} ({count})
+                      {flag} {countryLabel(country, flag)} ({count})
                     </option>
                   );
                 })}
@@ -468,7 +638,7 @@ export default function ActivitiesPage() {
                   whiteSpace: "nowrap"
                 }}
               >
-                All Categories
+                {t.allCategories}
               </button>
 
               {/* Horizontally Scrollable Category Pills Container */}
@@ -502,7 +672,7 @@ export default function ActivitiesPage() {
                       whiteSpace: "nowrap"
                     }}
                   >
-                    {cat}
+                    {t.categories[cat] || cat}
                   </button>
                 ))}
               </div>
@@ -521,7 +691,7 @@ export default function ActivitiesPage() {
             {filteredPersonalities.map((person) => (
               <div
                 key={person.name}
-                onClick={() => setQrModalItem({ title: `Are you related to ${person.name}?`, url: addCidTracking(person.url) })}
+                onClick={() => setQrModalItem({ title: formatCopy(t.relatedTo, { name: person.name }), url: fsUrl(addCidTracking(person.url)) })}
                 style={{
                   minWidth: "268px",
                   maxWidth: "268px",
@@ -575,7 +745,7 @@ export default function ActivitiesPage() {
                     borderRadius: "999px",
                     boxShadow: "0 2px 8px rgba(0,0,0,0.2)"
                   }}>
-                    {person.category}
+                    {t.categories[person.category] || person.category}
                   </span>
                 </div>
 
@@ -620,7 +790,7 @@ export default function ActivitiesPage() {
                       marginTop: "0.45rem"
                     }}>
                       <span style={{ fontSize: "0.9rem" }}>{person.flag}</span>
-                      <span style={{ opacity: 0.85 }}>{person.country}</span>
+                      <span style={{ opacity: 0.85 }}>{countryLabel(person.country, person.flag)}</span>
                     </div>
                   </div>
 
@@ -628,7 +798,7 @@ export default function ActivitiesPage() {
                   <button
                     onClick={(e) => {
                       e.stopPropagation();
-                      setQrModalItem({ title: `Are you related to ${person.name}?`, url: person.url });
+                      setQrModalItem({ title: formatCopy(t.relatedTo, { name: person.name }), url: fsUrl(addCidTracking(person.url)) });
                     }}
                     style={{
                       width: "100%",
@@ -650,7 +820,7 @@ export default function ActivitiesPage() {
                       transition: "all 0.2s ease"
                     }}
                   >
-                    <span>Check Relationship</span>
+                    <span>{t.checkRelationship}</span>
                     <span style={{ fontSize: "0.9rem" }}>→</span>
                   </button>
                 </div>
@@ -662,7 +832,7 @@ export default function ActivitiesPage() {
         {/* LOOKALIKE SECTION */}
         {hasCamera && (
         <section
-          onClick={() => setQrModalItem({ title: "Find Your Look-Alike", url: "https://www.familysearch.org/en/discovery/compareme/celebrities?RE-00063181" })}
+          onClick={() => setQrModalItem({ title: t.lookalikeTitle, url: fsUrl("https://www.familysearch.org/en/discovery/compareme/celebrities?CID=RE-00063181") })}
           style={{
             background: "linear-gradient(135deg, #4c1d95 0%, #be185d 100%)",
             borderRadius: isPortrait ? "24px" : "32px",
@@ -707,7 +877,7 @@ export default function ActivitiesPage() {
               textShadow: "0 2px 10px rgba(0, 0, 0, 0.15)",
               lineHeight: 1.1
             }}>
-              See who you look most like!
+              {t.lookalikeHeading}
             </h2>
             <p style={{
               fontSize: "1.1rem",
@@ -717,9 +887,10 @@ export default function ActivitiesPage() {
               fontFamily: FONT_SANS,
               margin: "0 0 1.5rem"
             }}>
-              Compare your photo with famous people and ancestors. Add a photo, let us look for a match, and explore the results!
+              {t.lookalikeBody}
             </p>
             <button
+              onClick={() => window.open(fsUrl("https://www.familysearch.org/en/discovery/compareme/celebrities?CID=RE-00063181"), "_blank")}
               style={{
                 background: "linear-gradient(135deg, #06b6d4 0%, #10b981 100%)",
                 color: "#ffffff",
@@ -734,7 +905,7 @@ export default function ActivitiesPage() {
                 transition: "all 0.2s ease"
               }}
             >
-              Compare a Face →
+              {t.compareFace} →
             </button>
           </div>
           
@@ -752,11 +923,11 @@ export default function ActivitiesPage() {
             {/* The Huge White Circle */}
             <div style={{
               position: "absolute",
-              right: isPortrait ? "-330px" : "-440px",
+              right: isPortrait ? "-240px" : "-440px",
               top: "50%",
               transform: "translateY(-50%)",
-              width: isPortrait ? "600px" : "800px",
-              height: isPortrait ? "600px" : "800px",
+              width: isPortrait ? "450px" : "800px",
+              height: isPortrait ? "450px" : "800px",
               borderRadius: "50%",
               backgroundColor: "#ffffff",
               boxShadow: "-10px 0 40px rgba(0,0,0,0.15)",
@@ -764,7 +935,7 @@ export default function ActivitiesPage() {
             }} />
             
             <img 
-              src="/assets/lookalike-circles.png" 
+              src={assetUrl("assets/lookalike-circles.png")} 
               alt="Lookalike Examples" 
               style={{
                 width: "100%",
@@ -808,7 +979,7 @@ export default function ActivitiesPage() {
                 right: "-20px",
                 bottom: "-10px",
                 left: "20%",
-                backgroundImage: "url('/assets/dotted-world-map.png')",
+                backgroundImage: `url('${assetUrl("assets/dotted-world-map.png")}')`,
                 backgroundSize: "contain",
                 backgroundPosition: "center right",
                 backgroundRepeat: "no-repeat",
@@ -832,10 +1003,10 @@ export default function ActivitiesPage() {
                   color: "transparent",
                   display: "inline-block"
                 }}>
-                  Surname Origins
+                  {t.surnameHeading}
                 </h2>
                 <p style={{ color: FS_COLORS.bodyMuted, fontSize: "0.82rem", lineHeight: 1.35, margin: "0 0 0.75rem", fontWeight: 400, fontFamily: FONT_SANS }}>
-                  Discover your last name's meaning & global family tree distribution.
+                  {t.surnameBody}
                 </p>
 
                 <form onSubmit={handleSurnameSearch} style={{ display: "flex", gap: "0.5rem" }}>
@@ -880,7 +1051,7 @@ export default function ActivitiesPage() {
                       boxShadow: "0 4px 12px rgba(39, 196, 244, 0.3)"
                     }}
                   >
-                    Search
+                    {t.search}
                   </button>
                 </form>
               </div>
@@ -888,7 +1059,7 @@ export default function ActivitiesPage() {
 
             {/* Bottom 50%: All About Me Block - Simpler, Ultra-Premium, Link-Prioritised */}
             <div
-              onClick={() => setQrModalItem({ title: "All About Me - FamilySearch Discovery", url: "https://www.familysearch.org/en/discovery/about/?CID=RE-00063181" })}
+              onClick={() => setQrModalItem({ title: t.allAboutMeTitle, url: fsUrl("https://www.familysearch.org/en/discovery/about/?CID=RE-00063181") })}
               style={{
                 background: "linear-gradient(135deg, #ffffff 0%, #faf4fa 100%)",
                 borderRadius: "24px",
@@ -917,7 +1088,7 @@ export default function ActivitiesPage() {
                 position: "relative"
               }}>
                 <img
-                  src="/assets/all-about-me-happy.jpg"
+                  src={assetUrl("assets/all-about-me-happy.jpg")}
                   alt="Happy individual portrait"
                   style={{
                     width: "100%",
@@ -948,7 +1119,7 @@ export default function ActivitiesPage() {
                   color: "#4a224a",
                   letterSpacing: "-0.01em"
                 }}>
-                  All About Me
+                  {t.allAboutMeHeading}
                 </h2>
 
                 <p style={{
@@ -959,7 +1130,7 @@ export default function ActivitiesPage() {
                   fontWeight: 400,
                   fontFamily: FONT_SANS
                 }}>
-                  Discover top headlines, music hits, and fun facts from your birth year.
+                  {t.allAboutMeBody}
                 </p>
 
                 {/* Prioritised Premium Action Link Button */}
@@ -977,7 +1148,7 @@ export default function ActivitiesPage() {
                   gap: "0.55rem",
                   transition: "all 0.2s ease"
                 }}>
-                  <span>Test what you know!</span>
+                  <span>{t.allAboutMeCta}</span>
                   <span style={{ fontSize: "1rem" }}>→</span>
                 </div>
               </div>
@@ -1018,11 +1189,11 @@ export default function ActivitiesPage() {
                 margin: "0 0 0.3rem",
                 letterSpacing: "-0.01em"
               }}>
-                Discover African Ancestors
+                {t.africaHeading}
               </h2>
 
               <p style={{ color: "#92400e", fontSize: "0.86rem", lineHeight: 1.45, margin: "0 0 1rem", fontWeight: 400, fontFamily: FONT_SANS }}>
-                Tap a country to explore oral genealogies, family lineages and historical records.
+                {t.africaBody}
               </p>
             </div>
 
@@ -1045,7 +1216,7 @@ export default function ActivitiesPage() {
                 return (
                   <div
                     key={c.name}
-                    onClick={() => setQrModalItem({ title: `Explore Ancestors in ${c.name} - Oral Genealogies`, url: `https://www.familysearch.org/africa/sve/search-for-ancestors/${encodeURIComponent(c.name)}/?lang=en&CID=RE-00063181` })}
+                    onClick={() => setQrModalItem({ title: formatCopy(t.africaCountryTitle, { country: countryLabel(c.name, c.flag) }), url: `https://www.familysearch.org/africa/sve/search-for-ancestors/${encodeURIComponent(c.name)}/?lang=${africaLanguageFor(language)}&CID=RE-00063181` })}
                     style={{
                       minWidth: "150px",
                       maxWidth: "150px",
@@ -1118,7 +1289,7 @@ export default function ActivitiesPage() {
                         fontFamily: FONT_HEADING,
                         lineHeight: 1.25
                       }}>
-                        {c.name}
+                        {countryLabel(c.name, c.flag)}
                       </div>
                     </div>
                   </div>
@@ -1128,7 +1299,7 @@ export default function ActivitiesPage() {
           </div>
 
             <button
-              onClick={() => setQrModalItem({ title: "FamilySearch Africa Portal", url: "https://www.familysearch.org/africa/?CID=RE-00063181" })}
+              onClick={() => setQrModalItem({ title: t.africaPortalTitle, url: "https://www.familysearch.org/africa/?CID=RE-00063181" })}
               style={{
                 width: "100%",
                 background: "linear-gradient(135deg, #78350f 0%, #451a03 100%)",
@@ -1147,7 +1318,7 @@ export default function ActivitiesPage() {
                 gap: "0.5rem"
               }}
             >
-              More FamilySearch Africa →
+              {t.moreAfrica} →
             </button>
           </div>
 
@@ -1189,6 +1360,7 @@ export default function ActivitiesPage() {
           >
             {/* Top Close Button (X) */}
             <button
+              aria-label={t.close}
               onClick={() => setQrModalItem(null)}
               style={{
                 position: "absolute",
@@ -1249,7 +1421,7 @@ export default function ActivitiesPage() {
               fontFamily: FONT_SANS,
               fontWeight: 400
             }}>
-              Launch the full experience directly on FamilySearch.org or scan the QR code below for mobile access.
+              {t.modalBody}
             </p>
 
             {/* PRIMARY FEATURE: PRIORITIZED LINK BUTTON */}
@@ -1275,7 +1447,7 @@ export default function ActivitiesPage() {
                 transition: "transform 0.2s ease, boxShadow 0.2s ease"
               }}
             >
-              <span>Open on FamilySearch.org</span>
+              <span>{t.openOnFs}</span>
               <span style={{ fontSize: "1.1rem" }}>→</span>
             </button>
 
@@ -1299,7 +1471,7 @@ export default function ActivitiesPage() {
               }}>
                 <img
                   src={`https://api.qrserver.com/v1/create-qr-code/?size=140x140&data=${encodeURIComponent(qrModalItem.url)}`}
-                  alt="QR Code"
+                  alt="QR"
                   style={{ width: "85px", height: "85px", display: "block" }}
                 />
               </div>
@@ -1312,7 +1484,7 @@ export default function ActivitiesPage() {
                   fontFamily: FONT_SANS,
                   marginBottom: "0.15rem"
                 }}>
-                  📱 Scan for Mobile
+                  📱 {t.scanForMobile}
                 </div>
                 <div style={{
                   color: "#64748b",
@@ -1320,7 +1492,7 @@ export default function ActivitiesPage() {
                   lineHeight: 1.35,
                   fontFamily: FONT_SANS
                 }}>
-                  Point your phone camera to view this record on your mobile device.
+                  {t.scanBody}
                 </div>
               </div>
             </div>

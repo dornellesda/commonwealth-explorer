@@ -590,6 +590,7 @@ const LANGUAGE_ALIASES = {
   lb: "de",
   az: "tr",
   kk: "ru",
+  be: "ru",
   "sr-latn": "sr",
   "sr-cyrl": "sr",
 };
